@@ -1,0 +1,35 @@
+node_modules/
+.env
+*.log
+saved-connections.json
+
+# Sensitive data files
+server.log
+*.db
+*.sqlite
+*.sqlite3
+
+# Backup files
+*.bak
+*.backup
+*.dump
+*.sql.gz
+
+# IDE and OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Certificate files
+*.pem
+*.key
+*.cert
+*.crt
+
+# Database dumps
+dump.sql
+backup.sql
