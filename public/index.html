@@ -199,6 +199,68 @@
             cursor: pointer;
         }
 
+        .nuclear-modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            z-index: 9999;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .nuclear-modal-content {
+            background: #fff;
+            max-width: 600px;
+            margin: 50px auto;
+            border: 5px solid #dc3545;
+            border-radius: 12px;
+            padding: 30px;
+            box-shadow: 0 0 50px rgba(220, 53, 69, 0.5);
+            animation: shake 0.5s;
+        }
+
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            10%, 30%, 50%, 70%, 90% { transform: translateX(-10px); }
+            20%, 40%, 60%, 80% { transform: translateX(10px); }
+        }
+
+        .nuclear-warning {
+            background: #dc3545;
+            color: white;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            text-align: center;
+            font-size: 1.2em;
+            font-weight: bold;
+        }
+
+        .nuclear-text {
+            background: #fff3cd;
+            border: 2px solid #ffc107;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+            line-height: 1.8;
+            color: #856404;
+        }
+
+        .nuclear-input {
+            width: 100%;
+            padding: 15px;
+            font-size: 1.1em;
+            border: 3px solid #dc3545;
+            border-radius: 6px;
+            margin: 15px 0;
+            text-align: center;
+            font-weight: bold;
+        }
+
         .results-section {
             margin-top: 30px;
         }
@@ -525,6 +587,22 @@
             <div class="actions-section">
                 <h3>Synchronization Actions</h3>
                 
+                <!-- Backup & Restore Section -->
+                <div style="background: #fff3cd; border: 2px solid #ffc107; border-radius: 8px; padding: 20px; margin-bottom: 20px;">
+                    <h4 style="color: #856404; margin-bottom: 15px;">🛡️ Safety First: Backup & Restore</h4>
+                    <p style="color: #856404; margin-bottom: 15px; font-size: 0.95em;">
+                        <strong>Always create a backup before destructive operations!</strong> If something goes wrong, you can restore with one click.
+                    </p>
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                        <button class="btn btn-warning" onclick="createBackup('dest')" id="backup-btn">
+                            💾 Backup Destination DB
+                        </button>
+                        <button class="btn btn-secondary" onclick="showBackupsList()">
+                            📂 View Backups
+                        </button>
+                    </div>
+                </div>
+
                 <div class="action-buttons">
                     <button class="btn btn-primary" onclick="compareSchemas()">
                         🔍 Compare Schemas
@@ -542,14 +620,101 @@
 
                 <div class="transfer-options" id="transfer-options" style="display: none;">
                     <h4>Transfer Options</h4>
+                    
+                    <!-- Feature Explanations -->
+                    <div style="background: #e7f3ff; border-left: 4px solid #2196F3; padding: 15px; margin-bottom: 20px; border-radius: 4px;">
+                        <p style="margin-bottom: 10px; font-weight: 600; color: #0d47a1;">Understanding Your Options:</p>
+                        <ul style="margin-left: 20px; color: #1565c0; font-size: 0.9em; line-height: 1.8;">
+                            <li><strong>Schema Transfer:</strong> Uses pg_dump for a faithful one-to-one copy of types, tables, constraints</li>
+                            <li><strong>Data-Only Transfer:</strong> Uses pg_dump --data-only - requires schema to exist in destination</li>
+                            <li><strong>Schema + Data:</strong> Full pg_dump - exact copy of everything in one go</li>
+                            <li><strong>Truncate & Sync:</strong> 🔴 DANGER - Empties destination tables first (complete replacement)</li>
+                            <li><strong>Upsert Mode:</strong> ✅ SAFE - Updates existing records, inserts new ones (no deletions)</li>
+                            <li><strong>Dry Run:</strong> ✅ RECOMMENDED - Shows what will happen without making changes</li>
+                        </ul>
+                    </div>
+
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="dry-run-mode">
+                        <label for="dry-run-mode">✅ <strong>Dry Run Mode</strong> - Preview changes without executing (Recommended first step)</label>
+                    </div>
                     <div class="checkbox-group">
                         <input type="checkbox" id="truncate-first">
-                        <label for="truncate-first">Truncate destination tables before data transfer (⚠️ DESTRUCTIVE)</label>
+                        <label for="truncate-first">🔴 Truncate destination tables before data transfer (⚠️ DESTRUCTIVE - empties tables!)</label>
+                    </div>
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="drop-database-first">
+                        <label for="drop-database-first">🗑️ <strong>Drop &amp; recreate destination DB</strong> before full transfer (fixes dependency conflicts - requires Schema+Data)</label>
+                    </div>
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="use-streaming">
+                        <label for="use-streaming">⚡ Use streaming for large tables (100K+ rows - much faster)</label>
                     </div>
                     <div class="checkbox-group">
                         <input type="checkbox" id="confirm-destructive">
                         <label for="confirm-destructive">I understand this may modify/delete data in the destination database</label>
                     </div>
+                </div>
+            </div>
+
+            <!-- Backups List Modal -->
+            <div id="backups-modal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 1000;">
+                <div style="background: white; max-width: 800px; margin: 50px auto; border-radius: 12px; padding: 30px; max-height: 80vh; overflow-y: auto;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                        <h3>📂 Available Backups</h3>
+                        <button class="btn btn-secondary" onclick="closeBackupsModal()" style="padding: 8px 16px;">Close</button>
+                    </div>
+                    <div id="backups-list">
+                        <!-- Backups will be listed here -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- NUCLEAR WARNING MODAL -->
+            <div id="nuclear-modal" class="nuclear-modal">
+                <div class="nuclear-modal-content">
+                    <div class="nuclear-warning">
+                        ☢️ NUCLEAR OPTION DETECTED ☢️
+                    </div>
+                    
+                    <div class="nuclear-text">
+                        <p style="font-size: 1.1em; margin-bottom: 15px; font-weight: bold;">
+                            Before you agree to this, make sure you have the authority and the ability to take a storm when stuff hits the fan, because it will.
+                        </p>
+                        <p style="margin-bottom: 15px;">
+                            This button is <span style="color: #dc3545; font-weight: bold;">BIG and RED</span> for a reason.
+                        </p>
+                        <p style="margin-bottom: 15px;">
+                            <strong>If you are an intern:</strong> You are <em>not</em> paid enough for the issues this button will cause on your database. You are advised to look for your supervisor before clicking, or have a good lawyer — whichever is easier and cheaper.
+                        </p>
+                        <p style="font-weight: bold; color: #dc3545; font-size: 1.1em;">
+                            Otherwise, good nuking. 💣
+                        </p>
+                    </div>
+
+                    <div style="background: #f8d7da; border: 2px solid #dc3545; padding: 15px; border-radius: 6px; margin: 20px 0;">
+                        <p style="font-weight: bold; color: #721c24; margin-bottom: 10px;">
+                            Would you like to put your future on the line?
+                        </p>
+                        <p style="font-size: 0.9em; color: #721c24;">
+                            To confirm, type the destination database name: <strong id="nuke-db-name"></strong>
+                        </p>
+                    </div>
+
+                    <input type="text" id="nuke-confirmation" class="nuclear-input" placeholder="Type database name to confirm...">
+
+                    <div style="display: flex; gap: 15px; margin-top: 20px;">
+                        <button class="btn btn-danger" onclick="confirmNuclearOption()" style="flex: 1; padding: 15px; font-size: 1.1em;">
+                            ☢️ I Have A Lawyer - PROCEED
+                        </button>
+                        <button class="btn btn-secondary" onclick="cancelNuclearOption()" style="flex: 1; padding: 15px;">
+                            🏃 Cancel (Smart Choice)
+                        </button>
+                    </div>
+
+                    <p style="text-align: center; margin-top: 15px; font-size: 0.85em; color: #6c757d;">
+                        Protip: A backup will be created automatically if you proceed. Still, think twice.
+                    </p>
                 </div>
             </div>
 
@@ -559,6 +724,40 @@
             </div>
         </div>
     </div>
+
+    <!-- Toast/Alert Modal -->
+    <div id="toast-modal" style="display: none; position: fixed; top: 20px; right: 20px; z-index: 2000; min-width: 300px; max-width: 500px; animation: slideIn 0.3s ease-out;">
+        <div style="background: white; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); padding: 20px; position: relative;">
+            <button onclick="closeToast()" style="position: absolute; top: 10px; right: 10px; background: none; border: none; font-size: 24px; cursor: pointer; color: #999;">&times;</button>
+            <div id="toast-content" style="margin-top: 10px;"></div>
+        </div>
+    </div>
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 3000; align-items: center; justify-content: center;">
+        <div style="background: white; border-radius: 12px; padding: 30px; text-align: center; min-width: 300px;">
+            <div class="spinner" style="border: 4px solid #f3f3f3; border-top: 4px solid #667eea; border-radius: 50%; width: 50px; height: 50px; animation: spin 1s linear infinite; margin: 0 auto 20px;"></div>
+            <h3 id="loading-text" style="color: #495057; margin: 0;">Processing...</h3>
+            <p id="loading-subtext" style="color: #6c757d; margin-top: 10px; font-size: 0.9em;"></p>
+        </div>
+    </div>
+
+    <style>
+        @keyframes slideIn {
+            from {
+                transform: translateX(400px);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
 
     <script src="app.js"></script>
 </body>

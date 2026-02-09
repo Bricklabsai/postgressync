@@ -1,0 +1,7 @@
+# Backups Directory
+
+This directory stores database backups created using the PostgreSQL Sync Tool.
+
+Backups are automatically created using `pg_dump` and can be restored with one click.
+
+**Important:** Backup files can be large. Consider adding `*.sql` to `.gitignore` if you don't want to commit them to version control.
