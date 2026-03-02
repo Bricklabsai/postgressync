@@ -2,10 +2,9 @@
 function showCreateTypeModal(typeName) {
     const modal = document.getElementById('create-type-modal');
     const body = document.getElementById('create-type-modal-body');
-    body.innerHTML = `<div style='margin-bottom:12px;'>You are about to create the missing custom type <code>${typeName}</code> in the source database.<br><br><strong>Warning:</strong> Creating a type without proper definition may affect data access, compatibility, and application logic. Please review the type requirements and confirm.<br><br>Type will be created as a basic placeholder (empty composite type). You should update its definition as needed.</div>`;
+    body.innerHTML = `<div style='margin-bottom:12px;'>You are about to create the missing custom type <code>${escapeHtml(typeName)}</code> in the source database.<br><br><strong>Warning:</strong> Creating a type without proper definition may affect data access, compatibility, and application logic. Please review the type requirements and confirm.<br><br>Type will be created as a basic placeholder (empty composite type). You should update its definition as needed.</div>`;
     modal.style.display = 'block';
-    // Store type name for confirmation
-    modal.setAttribute('data-type', typeName);
+    modal.setAttribute('data-type', typeName || '');
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -33,21 +32,44 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ typeName })
             });
-            const result = await response.json();
-            hideLoading();
+            const result = await parseJsonResponse(response);
             if (result.success) {
-                showAlert('success', `<strong>Type Created!</strong><br>Type <code>${typeName}</code> was created as a placeholder. Please review and update its definition as needed.`);
-                // Optionally refresh transfer results
+                showAlert('success', `<strong>Type Created!</strong><br>Type <code>${escapeHtml(typeName)}</code> was created as a placeholder. Please review and update its definition as needed.`);
             } else {
-                showAlert('danger', `<strong>Type Creation Failed</strong><br>${result.error}`);
+                showAlert('danger', `<strong>Type Creation Failed</strong><br>${escapeHtml(result.error || 'Unknown error')}`);
             }
         } catch (error) {
+            showAlert('danger', `<strong>Type Creation Error</strong><br>${escapeHtml(error && error.message ? error.message : String(error))}`);
+        } finally {
             hideLoading();
-            showAlert('danger', `<strong>Type Creation Error</strong><br>${error.message}`);
         }
     };
 });
-const API_BASE = 'http://localhost:3000/api';
+// Use current origin so it works behind proxy or different port
+const API_BASE = (typeof window !== 'undefined' && window.location && window.location.origin
+  ? window.location.origin
+  : 'http://localhost:3000') + '/api';
+
+/** Parse JSON from response; on HTTP error or invalid JSON return { success: false, error: string } */
+async function parseJsonResponse(response) {
+  const text = await response.text();
+  let data;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (_) {
+    return { success: false, error: response.ok ? 'Invalid response from server' : (text || response.statusText || `HTTP ${response.status}`) };
+  }
+  if (!response.ok) {
+    return { success: false, error: data.error || data.message || response.statusText || `HTTP ${response.status}` };
+  }
+  return data;
+}
+
+function escapeHtml(s) {
+  if (s == null) return '';
+  const t = String(s);
+  return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
 let sourceConnected = false;
 let destConnected = false;
@@ -139,37 +161,34 @@ function updateStatusIndicator(type, status) {
 async function testConnection(type) {
     const data = getConnectionData(type);
     const dbName = type === 'source' ? 'Source' : 'Destination';
-    
     updateStatusIndicator(type, 'testing');
     showLoading(`Testing ${dbName} Connection...`, `Connecting to ${data.host}:${data.port}/${data.database}`);
-    
     try {
         const response = await fetch(`${API_BASE}/test-connection`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         });
-        
-        const result = await response.json();
-        hideLoading();
-        
+        const result = await parseJsonResponse(response);
         if (result.success) {
             updateStatusIndicator(type, 'connected');
             if (type === 'source') sourceConnected = true;
             if (type === 'dest') destConnected = true;
-            
-            showAlert('success', `<strong>${dbName} Connected!</strong><br>Database: ${data.database}<br>Host: ${data.host}<br>Version: ${result.version || 'PostgreSQL'}`);
+            showAlert('success', `<strong>${dbName} Connected!</strong><br>Database: ${escapeHtml(data.database)}<br>Host: ${escapeHtml(data.host)}<br>Version: ${escapeHtml(result.version || 'PostgreSQL')}`);
             updateTransferButtons();
         } else {
             updateStatusIndicator(type, 'disconnected');
             if (type === 'source') sourceConnected = false;
             if (type === 'dest') destConnected = false;
-            showAlert('danger', `<strong>Connection Failed</strong><br>${result.error}`);
+            showAlert('danger', `<strong>Connection Failed</strong><br>${escapeHtml(result.error || 'Unknown error')}`);
         }
     } catch (error) {
-        hideLoading();
         updateStatusIndicator(type, 'disconnected');
-        showAlert('danger', `<strong>Connection Error</strong><br>${error.message}`);
+        if (type === 'source') sourceConnected = false;
+        if (type === 'dest') destConnected = false;
+        showAlert('danger', `<strong>Connection Error</strong><br>${escapeHtml(error && error.message ? error.message : String(error))}`);
+    } finally {
+        hideLoading();
     }
 }
 
@@ -181,27 +200,24 @@ async function saveConnection(type) {
         return;
     }
     
-    showLoading('Saving Connection...', `Saving "${data.name}"`);
-    
+    showLoading('Saving Connection...', `Saving "${escapeHtml(data.name)}"`);
     try {
         const response = await fetch(`${API_BASE}/connections`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(data)
         });
-        
-        const result = await response.json();
-        hideLoading();
-        
+        const result = await parseJsonResponse(response);
         if (result.success) {
-            showAlert('success', `<strong>Connection Saved!</strong><br>"${data.name}" is now available in the dropdown.`);
+            showAlert('success', `<strong>Connection Saved!</strong><br>"${escapeHtml(data.name)}" is now available in the dropdown.`);
             await loadSavedConnections();
         } else {
-            showAlert('danger', `<strong>Save Failed</strong><br>${result.error}`);
+            showAlert('danger', `<strong>Save Failed</strong><br>${escapeHtml(result.error || 'Unknown error')}`);
         }
     } catch (error) {
+        showAlert('danger', `<strong>Save Error</strong><br>${escapeHtml(error && error.message ? error.message : String(error))}`);
+    } finally {
         hideLoading();
-        showAlert('danger', `<strong>Save Error</strong><br>${error.message}`);
     }
 }
 
@@ -268,34 +284,29 @@ async function compareSchemas() {
         showAlert('warning', '<strong>Connections Required</strong><br>Please test both source and destination connections first.');
         return;
     }
-    
     const resultsDiv = document.getElementById('results');
-    showLoading('Comparing Schemas...', 'Analyzing database structures...');
     resultsDiv.innerHTML = '';
-    
+    showLoading('Comparing Schemas...', 'Analyzing database structures...');
     try {
         const source = getConnectionData('source');
         const destination = getConnectionData('dest');
-        
         const response = await fetch(`${API_BASE}/compare-schemas`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ source, destination })
         });
-        
-        const result = await response.json();
-        hideLoading();
-        
+        const result = await parseJsonResponse(response);
         if (result.success) {
             comparisonResult = result.comparison;
             displayComparisonResults(result);
             updateTransferButtons();
         } else {
-            showAlert('danger', `<strong>Comparison Failed</strong><br>${result.error}`);
+            showAlert('danger', `<strong>Comparison Failed</strong><br>${escapeHtml(result.error || 'Unknown error')}`);
         }
     } catch (error) {
+        showAlert('danger', `<strong>Schema Comparison Failed</strong><br>${escapeHtml(error && error.message ? error.message : String(error))}`);
+    } finally {
         hideLoading();
-        showAlert('danger', `<strong>Schema Comparison Failed</strong><br>${error.message}`);
     }
 }
 
@@ -484,24 +495,21 @@ async function executeTransfer(mode, options = {}) {
     const dryRunMode = document.getElementById('dry-run-mode').checked;
     const useStreaming = options.useStreaming || false;
     const truncateFirst = options.truncateFirst || false;
-    
     const resultsDiv = document.getElementById('results');
-    
+    resultsDiv.innerHTML = '';
+
     if (dryRunMode) {
         showLoading('Analyzing Transfer...', `Running dry-run for ${mode} transfer... No changes will be made.`);
-        resultsDiv.innerHTML = '';
     } else {
         showLoading(`Transferring ${mode.toUpperCase()}...`, 'This may take several minutes. Do not close this window.');
-        resultsDiv.innerHTML = '';
     }
-    
+
     try {
         const source = getConnectionData('source');
         const destination = getConnectionData('dest');
         const transferOptions = { truncateFirst, stopOnError: false, iHaveALawyer: options.iHaveALawyer || false };
-        
         let results = [];
-        
+
         if (mode === 'both' && !dryRunMode) {
             const dropDatabaseFirst = document.getElementById('drop-database-first')?.checked === true;
             const response = await fetch(`${API_BASE}/transfer/full`, {
@@ -509,7 +517,11 @@ async function executeTransfer(mode, options = {}) {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ source, destination, options: { dropDatabaseFirst } })
             });
-            const result = await response.json();
+            const result = await parseJsonResponse(response);
+            if (!result.success && result.error) {
+                showAlert('danger', `<strong>Transfer Failed</strong><br>${escapeHtml(result.error)}`);
+                return;
+            }
             results.push({ type: 'full', result });
         } else if (mode === 'schema' || mode === 'both') {
             const endpoint = dryRunMode ? '/transfer/schema/dry-run' : '/transfer/schema';
@@ -518,47 +530,45 @@ async function executeTransfer(mode, options = {}) {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ source, destination, options: transferOptions })
             });
-            const result = await response.json();
+            const result = await parseJsonResponse(response);
+            if (!result.success && result.error) {
+                showAlert('danger', `<strong>Schema transfer failed</strong><br>${escapeHtml(result.error)}`);
+                return;
+            }
             results.push({ type: 'schema', result });
         }
-        
+
         if ((mode === 'data' || mode === 'both') && (mode !== 'both' || dryRunMode)) {
-            let endpoint, response;
-            if (dryRunMode) {
-                endpoint = '/transfer/data/dry-run';
-                response = await fetch(`${API_BASE}${endpoint}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ source, destination })
-                });
-            } else if (useStreaming) {
-                endpoint = '/transfer/data-streaming';
-                response = await fetch(`${API_BASE}${endpoint}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ source, destination, options: transferOptions })
-                });
-            } else {
-                endpoint = '/transfer/data';
-                response = await fetch(`${API_BASE}${endpoint}`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ source, destination, options: transferOptions })
-                });
+            let endpoint;
+            if (dryRunMode) endpoint = '/transfer/data/dry-run';
+            else if (useStreaming) endpoint = '/transfer/data-streaming';
+            else endpoint = '/transfer/data';
+            const body = dryRunMode
+                ? JSON.stringify({ source, destination })
+                : JSON.stringify({ source, destination, options: transferOptions });
+            const response = await fetch(`${API_BASE}${endpoint}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body
+            });
+            const result = await parseJsonResponse(response);
+            if (!result.success && result.error) {
+                showAlert('danger', `<strong>Data transfer failed</strong><br>${escapeHtml(result.error)}`);
+                return;
             }
-            const result = await response.json();
             results.push({ type: 'data', result });
         }
-        
+
         if (dryRunMode) {
             displayDryRunResults(results);
         } else {
             displayTransferResults(results);
         }
-        hideLoading();
     } catch (error) {
+        const msg = error && (error.message || String(error));
+        showAlert('danger', `<strong>Transfer Failed</strong><br>${escapeHtml(msg || 'Network or unexpected error')}`);
+    } finally {
         hideLoading();
-        showAlert('danger', `<strong>Transfer Failed</strong><br>${error.message}`);
     }
 }
 
@@ -837,48 +847,43 @@ async function createBackup(dbType) {
 
     const description = prompt('Enter a description for this backup (optional):');
     
-    showLoading('Creating Backup...', `Backing up ${config.database}... This may take several minutes for large databases.`);
-    
+    showLoading('Creating Backup...', `Backing up ${escapeHtml(config.database)}... This may take several minutes for large databases.`);
     try {
         const response = await fetch(`${API_BASE}/backup`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ...config, description })
         });
-        
-        const data = await response.json();
-        hideLoading();
-        
+        const data = await parseJsonResponse(response);
         if (data.success) {
             showAlert('success', `<strong>Backup Created Successfully!</strong><br>
-                File: <code>${data.backup.fileName}</code><br>
-                Size: ${data.backup.size}<br>
+                File: <code>${escapeHtml(data.backup.fileName)}</code><br>
+                Size: ${escapeHtml(data.backup.size)}<br>
                 <button class="btn btn-secondary" onclick="showBackupsList()" style="margin-top: 10px; padding: 8px 16px;">View All Backups</button>`);
         } else {
-            showAlert('danger', `<strong>Backup Failed</strong><br>${data.error}`);
+            showAlert('danger', `<strong>Backup Failed</strong><br>${escapeHtml(data.error || 'Unknown error')}`);
         }
     } catch (error) {
+        showAlert('danger', `<strong>Backup Error</strong><br>${escapeHtml(error && error.message ? error.message : String(error))}`);
+    } finally {
         hideLoading();
-        showAlert('danger', `<strong>Backup Error</strong><br>${error.message}`);
     }
 }
 
 async function showBackupsList() {
     showLoading('Loading Backups...', 'Fetching backup files...');
-    
     try {
         const response = await fetch(`${API_BASE}/backups`);
-        const data = await response.json();
-        hideLoading();
-        
+        const data = await parseJsonResponse(response);
         if (data.success) {
             displayBackupsList(data.backups);
         } else {
-            showAlert('danger', `<strong>Failed to Load Backups</strong><br>${data.error}`);
+            showAlert('danger', `<strong>Failed to Load Backups</strong><br>${escapeHtml(data.error || 'Unknown error')}`);
         }
     } catch (error) {
+        showAlert('danger', `<strong>Error Loading Backups</strong><br>${escapeHtml(error && error.message ? error.message : String(error))}`);
+    } finally {
         hideLoading();
-        showAlert('danger', `<strong>Error Loading Backups</strong><br>${error.message}`);
     }
 }
 
@@ -901,9 +906,9 @@ function displayBackupsList(backups) {
         backups.forEach(backup => {
             const date = new Date(backup.created).toLocaleString();
             html += `<tr style="border-bottom: 1px solid #dee2e6;">`;
-            html += `<td style="padding: 12px;"><code>${backup.fileName}</code></td>`;
-            html += `<td style="padding: 12px;">${backup.database}</td>`;
-            html += `<td style="padding: 12px;">${backup.size}</td>`;
+            html += `<td style="padding: 12px;"><code>${escapeHtml(backup.fileName)}</code></td>`;
+            html += `<td style="padding: 12px;">${escapeHtml(backup.database)}</td>`;
+            html += `<td style="padding: 12px;">${escapeHtml(backup.size)}</td>`;
             html += `<td style="padding: 12px;">${date}</td>`;
             html += `<td style="padding: 12px;">
                 <button class="btn btn-primary" style="padding: 6px 12px; font-size: 0.85em;" onclick='restoreBackup(${JSON.stringify(backup.filePath)})'>Restore</button>
@@ -944,18 +949,17 @@ async function restoreBackup(backupFilePath) {
             body: JSON.stringify({ ...config, backupFilePath })
         });
         
-        const data = await response.json();
-        hideLoading();
-        
+        const data = await parseJsonResponse(response);
         if (data.success) {
             showAlert('success', '<strong>Backup Restored Successfully!</strong><br>Your database has been restored to the backup state.');
             closeBackupsModal();
         } else {
-            showAlert('danger', `<strong>Restore Failed</strong><br>${data.error}`);
+            showAlert('danger', `<strong>Restore Failed</strong><br>${escapeHtml(data.error || 'Unknown error')}`);
         }
     } catch (error) {
+        showAlert('danger', `<strong>Restore Error</strong><br>${escapeHtml(error && error.message ? error.message : String(error))}`);
+    } finally {
         hideLoading();
-        showAlert('danger', `<strong>Restore Error</strong><br>${error.message}`);
     }
 }
 
@@ -967,22 +971,20 @@ async function deleteBackup(fileName) {
     showLoading('Deleting Backup...', fileName);
 
     try {
-        const response = await fetch(`${API_BASE}/backups/${fileName}`, {
+        const response = await fetch(`${API_BASE}/backups/${encodeURIComponent(fileName)}`, {
             method: 'DELETE'
         });
-        
-        const data = await response.json();
-        hideLoading();
-        
+        const data = await parseJsonResponse(response);
         if (data.success) {
             showAlert('success', '<strong>Backup Deleted</strong><br>The backup file has been removed.');
-            showBackupsList(); // Refresh the list
+            showBackupsList();
         } else {
-            showAlert('danger', `<strong>Delete Failed</strong><br>${data.error}`);
+            showAlert('danger', `<strong>Delete Failed</strong><br>${escapeHtml(data.error || 'Unknown error')}`);
         }
     } catch (error) {
+        showAlert('danger', `<strong>Delete Error</strong><br>${escapeHtml(error && error.message ? error.message : String(error))}`);
+    } finally {
         hideLoading();
-        showAlert('danger', `<strong>Delete Error</strong><br>${error.message}`);
     }
 }
 

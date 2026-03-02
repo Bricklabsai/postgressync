@@ -12,8 +12,27 @@ const dbManager = new DatabaseManager();
 const connectionStore = new ConnectionStore();
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 app.use(express.static('public'));
+
+/** Validate source/destination for transfer endpoints; returns error string or null */
+function validateTransferBody(body) {
+  if (!body || typeof body !== 'object') return 'Missing request body';
+  const { source, destination } = body;
+  if (!source || typeof source !== 'object') return 'Missing source connection';
+  if (!destination || typeof destination !== 'object') return 'Missing destination connection';
+  if (!source.host || !source.database) return 'Source must have host and database';
+  if (!destination.host || !destination.database) return 'Destination must have host and database';
+  return null;
+}
+
+/** Safe filename for backup: no path traversal, alphanumeric + safe chars only */
+function safeBackupFileName(fileName) {
+  if (!fileName || typeof fileName !== 'string') return null;
+  const base = path.basename(fileName);
+  if (base !== fileName || /[^a-zA-Z0-9._-]/.test(base)) return null;
+  return base;
+}
 
 // Helper function to clean hostname
 function cleanHostname(host) {
@@ -89,37 +108,36 @@ app.post('/api/get-schema', async (req, res) => {
 // Compare two database schemas
 app.post('/api/compare-schemas', async (req, res) => {
   try {
+    const err = validateTransferBody(req.body);
+    if (err) return res.status(400).json({ success: false, error: err });
     const { source, destination } = req.body;
-    
     const sourceConfig = buildDbConfig(
       source.host, source.port, source.database, source.user, source.password, source.ssl
     );
-
     const destConfig = buildDbConfig(
       destination.host, destination.port, destination.database, destination.user, destination.password, destination.ssl
     );
-
     const [sourceSchema, destSchema] = await Promise.all([
       dbManager.getSchema(sourceConfig),
       dbManager.getSchema(destConfig)
     ]);
-
     const comparison = dbManager.compareSchemas(sourceSchema, destSchema);
-    
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       comparison,
       sourceTableCount: Object.keys(sourceSchema.tables).length,
       destTableCount: Object.keys(destSchema.tables).length
     });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Comparison failed' });
   }
 });
 
 // Transfer schema (via pg_dump - faithful one-to-one copy)
 app.post('/api/transfer/schema', async (req, res) => {
   try {
+    const err = validateTransferBody(req.body);
+    if (err) return res.status(400).json({ success: false, error: err });
     const { source, destination } = req.body;
     const sourceConfig = buildDbConfig(
       source.host, source.port, source.database, source.user, source.password, source.ssl
@@ -130,14 +148,15 @@ app.post('/api/transfer/schema', async (req, res) => {
     const result = await dbManager.transferViaPgDump(sourceConfig, destConfig, { schemaOnly: true });
     res.json({ success: true, ...result });
   } catch (error) {
-    console.error('Schema transfer error:', error);
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Schema transfer failed' });
   }
 });
 
 // Transfer data (via pg_dump --data-only; schema must exist in destination)
 app.post('/api/transfer-data', async (req, res) => {
   try {
+    const err = validateTransferBody(req.body);
+    if (err) return res.status(400).json({ success: false, error: err });
     const { source, destination, options } = req.body;
     const sourceConfig = buildDbConfig(
       source.host, source.port, source.database, source.user, source.password, source.ssl
@@ -151,13 +170,15 @@ app.post('/api/transfer-data', async (req, res) => {
     const result = await dbManager.transferViaPgDump(sourceConfig, destConfig, { dataOnly: true });
     res.json({ success: true, ...result });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Data transfer failed' });
   }
 });
 
 // Alias for transfer data (with slash)
 app.post('/api/transfer/data', async (req, res) => {
   try {
+    const err = validateTransferBody(req.body);
+    if (err) return res.status(400).json({ success: false, error: err });
     const { source, destination, options } = req.body;
     const sourceConfig = buildDbConfig(
       source.host, source.port, source.database, source.user, source.password, source.ssl
@@ -171,13 +192,15 @@ app.post('/api/transfer/data', async (req, res) => {
     const result = await dbManager.transferViaPgDump(sourceConfig, destConfig, { dataOnly: true });
     res.json({ success: true, ...result });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Data transfer failed' });
   }
 });
 
 // Full copy (schema + data in one pg_dump) - faithful one-to-one
 app.post('/api/transfer/full', async (req, res) => {
   try {
+    const err = validateTransferBody(req.body);
+    if (err) return res.status(400).json({ success: false, error: err });
     const { source, destination, options } = req.body;
     const sourceConfig = buildDbConfig(
       source.host, source.port, source.database, source.user, source.password, source.ssl
@@ -192,8 +215,7 @@ app.post('/api/transfer/full', async (req, res) => {
     });
     res.json({ success: true, ...result });
   } catch (error) {
-    console.error('Full transfer error:', error);
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Full transfer failed' });
   }
 });
 
@@ -286,72 +308,79 @@ app.get('/api/backups', async (req, res) => {
 app.post('/api/restore', async (req, res) => {
   try {
     const { host, port, database, user, password, ssl, backupFilePath } = req.body;
+    const safeName = safeBackupFileName(backupFilePath);
+    if (!safeName) return res.status(400).json({ success: false, error: 'Invalid backup file name' });
+    const backupsDir = path.join(__dirname, 'backups');
+    const fullPath = path.join(backupsDir, safeName);
     const config = buildDbConfig(host, port, database, user, password, ssl);
-    
-    const result = await dbManager.restoreBackup(config, backupFilePath);
+    const result = await dbManager.restoreBackup(config, fullPath);
     res.json({ success: true, result });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Restore failed' });
   }
 });
 
 app.delete('/api/backups/:fileName', async (req, res) => {
   try {
-    const path = require('path');
-    const filePath = path.join(__dirname, 'backups', req.params.fileName);
+    const safeName = safeBackupFileName(req.params.fileName);
+    if (!safeName) return res.status(400).json({ success: false, error: 'Invalid backup file name' });
+    const backupsDir = path.join(__dirname, 'backups');
+    const filePath = path.join(backupsDir, safeName);
+    if (!filePath.startsWith(path.resolve(backupsDir))) return res.status(400).json({ success: false, error: 'Invalid path' });
     const result = await dbManager.deleteBackup(filePath);
     res.json({ success: true, result });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Delete failed' });
   }
 });
 
 // DRY RUN ENDPOINTS
 app.post('/api/transfer/schema/dry-run', async (req, res) => {
   try {
+    const err = validateTransferBody(req.body);
+    if (err) return res.status(400).json({ success: false, error: err });
     const { source, destination } = req.body;
     const sourceConfig = buildDbConfig(source.host, source.port, source.database, source.user, source.password, source.ssl);
     const destConfig = buildDbConfig(destination.host, destination.port, destination.database, destination.user, destination.password, destination.ssl);
-    
     const result = await dbManager.transferSchemaDryRun(sourceConfig, destConfig);
     res.json({ success: true, ...result });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Dry run failed' });
   }
 });
 
 app.post('/api/transfer/data/dry-run', async (req, res) => {
   try {
+    const err = validateTransferBody(req.body);
+    if (err) return res.status(400).json({ success: false, error: err });
     const { source, destination } = req.body;
     const sourceConfig = buildDbConfig(source.host, source.port, source.database, source.user, source.password, source.ssl);
     const destConfig = buildDbConfig(destination.host, destination.port, destination.database, destination.user, destination.password, destination.ssl);
-    
     const result = await dbManager.transferDataDryRun(sourceConfig, destConfig);
     res.json({ success: true, ...result });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Dry run failed' });
   }
 });
 
 // STREAMING DATA TRANSFER
 app.post('/api/transfer/data-streaming', async (req, res) => {
   try {
+    const err = validateTransferBody(req.body);
+    if (err) return res.status(400).json({ success: false, error: err });
     const { source, destination, options } = req.body;
     const sourceConfig = buildDbConfig(source.host, source.port, source.database, source.user, source.password, source.ssl);
     const destConfig = buildDbConfig(destination.host, destination.port, destination.database, destination.user, destination.password, destination.ssl);
-    
-    // INTERN-GUARD: Check for nuclear option without proper confirmation
     if (options?.truncateFirst && !options?.iHaveALawyer) {
-      return res.status(403).json({ 
-        success: false, 
-        error: "☢️ Nuclear option aborted: You didn't confirm you have a lawyer or a supervisor. This is for your own good." 
+      return res.status(403).json({
+        success: false,
+        error: "☢️ Nuclear option aborted: You didn't confirm you have a lawyer or a supervisor. This is for your own good."
       });
     }
-    
     const result = await dbManager.transferDataStreaming(sourceConfig, destConfig, options);
     res.json({ success: true, ...result });
   } catch (error) {
-    res.status(400).json({ success: false, error: error.message });
+    res.status(400).json({ success: false, error: error.message || 'Streaming transfer failed' });
   }
 });
 
